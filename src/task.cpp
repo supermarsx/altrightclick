@@ -66,8 +66,8 @@ bool run_schtasks(const std::wstring &args) {
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
     std::wstring mutable_cmd = cmd;
-    if (!CreateProcessW(exe.c_str(), mutable_cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si,
-                        &pi)) {
+    if (!CreateProcessW(exe.c_str(), mutable_cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
+                        &si, &pi)) {
         arc::log::error("CreateProcessW(schtasks) failed: " + arc::log::last_error_message(GetLastError()));
         return false;
     }

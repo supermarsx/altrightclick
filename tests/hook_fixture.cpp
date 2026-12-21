@@ -8,7 +8,8 @@ namespace fixture {
 DWORD tick = 0;
 bool held = false;
 std::vector<INPUT> sent;
-SHORT WINAPI keys(int) { return held ? static_cast<SHORT>(0x8000) : 0; }
+int released_key = -1;
+SHORT WINAPI keys(int vk) { return held && vk != released_key ? static_cast<SHORT>(0x8000) : 0; }
 DWORD WINAPI ticks() { return tick; }
 UINT WINAPI send(UINT n, LPINPUT p, int) {
     sent.insert(sent.end(), p, p + n);
@@ -25,7 +26,8 @@ void check(bool value) { if (!value) std::abort(); }
 #define CallNextHookEx fixture::next
 #undef SetWindowsHookEx
 #define SetWindowsHookEx fixture::reject_hook
-#include "../src/hook.cpp"
+// Compile the actual callback against the harmless test substitutes defined above.
+#include "../src/hook.cpp"  // NOLINT(build/include)
 #undef GetAsyncKeyState
 #undef GetTickCount
 #undef SendInput
@@ -33,7 +35,11 @@ void check(bool value) { if (!value) std::abort(); }
 #undef SetWindowsHookEx
 
 int main() {
-    using namespace fixture;
+    using fixture::check;
+    using fixture::held;
+    using fixture::released_key;
+    using fixture::sent;
+    using fixture::tick;
     using arc::hook::LowLevelMouseProc;
     using Config = arc::config::Config;
     MSLLHOOKSTRUCT mouse{};
@@ -85,6 +91,24 @@ int main() {
     check(sent[0].mi.dwFlags == MOUSEEVENTF_LEFTDOWN && sent[1].mi.dwFlags == MOUSEEVENTF_LEFTUP);
     mouse.dwExtraInfo = sent[0].mi.dwExtraInfo;
     check(event(WM_RBUTTONUP) == 91 && sent.size() == 2);
+    mouse = {};
+    cfg.modifier_combo_vks = {VK_MENU, VK_CONTROL};
+    cfg.disable_right_click = false;
+    arc::hook::apply_hook_config(cfg);
+    sent.clear();
+    released_key = VK_CONTROL;
+    check(event(WM_LBUTTONDOWN) == 91 && event(WM_LBUTTONUP) == 91 && sent.empty());
+    released_key = -1;
+    tick = 0;
+    check(event(WM_LBUTTONDOWN) == 1);
+    // Finishing an already suppressed gesture uses the old configuration;
+    // a new gesture must use the updated, disabled configuration.
+    cfg.enabled = false;
+    cfg.trigger = Config::Trigger::Middle;
+    arc::hook::apply_hook_config(cfg);
+    check(event(WM_LBUTTONUP) == 1 && sent.size() == 2);
+    check(sent[0].mi.dwFlags == MOUSEEVENTF_RIGHTDOWN && sent[1].mi.dwFlags == MOUSEEVENTF_RIGHTUP);
+    check(event(WM_MBUTTONDOWN) == 91 && event(WM_MBUTTONUP) == 91 && sent.size() == 2);
     check(LowLevelMouseProc(-1, WM_LBUTTONDOWN, 0) == 91);
     check(LowLevelMouseProc(HC_ACTION, WM_LBUTTONDOWN, 0) == 91);
     return 0;

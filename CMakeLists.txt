@@ -101,6 +101,17 @@ if (BUILD_TESTING)
   find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
   set(ARC_TEST_RUNNER "${CMAKE_CURRENT_SOURCE_DIR}/tests/isolated.py")
   add_test(NAME cli_safe COMMAND "${Python3_EXECUTABLE}" "${ARC_TEST_RUNNER}" "$<TARGET_FILE:altrightclick>" --check-cli)
+  # Native CLI/controller code, with OS-mutating subsystems replaced at link time.
+  add_executable(controller_fixture src/main.cpp src/config.cpp src/log.cpp tests/controller_substitutes.cpp)
+  target_include_directories(controller_fixture PRIVATE include src ${VERSION_HEADER_DIR})
+  if (MSVC)
+    target_compile_definitions(controller_fixture PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+  endif()
+  target_link_libraries(controller_fixture PRIVATE user32 shell32 advapi32 ole32 uuid)
+  add_test(NAME controller_test COMMAND "${Python3_EXECUTABLE}"
+           "${CMAKE_CURRENT_SOURCE_DIR}/tests/controller_test.py" "$<TARGET_FILE:controller_fixture>")
+  set_tests_properties(controller_test PROPERTIES TIMEOUT 90)
+
   add_executable(components_test tests/components_test.cpp src/app.cpp src/log.cpp src/singleton.cpp)
   target_include_directories(components_test PRIVATE include)
   if (MSVC)
@@ -116,6 +127,15 @@ if (BUILD_TESTING)
   endif()
   target_link_libraries(hook_fixture PRIVATE user32)
   add_test(NAME hook_fixture COMMAND hook_fixture)
+
+  # Validate the task query's trust boundary without contacting Task Scheduler.
+  add_executable(task_query_fixture tests/task_query_fixture.cpp src/log.cpp)
+  target_include_directories(task_query_fixture PRIVATE include)
+  if (MSVC)
+    target_compile_definitions(task_query_fixture PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+  endif()
+  target_link_libraries(task_query_fixture PRIVATE user32)
+  add_test(NAME task_query_fixture COMMAND task_query_fixture)
 
   add_executable(click_test tests/click_test.cpp)
   target_include_directories(click_test PRIVATE include)

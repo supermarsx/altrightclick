@@ -6,6 +6,9 @@
 #include "arc/app.h"
 
 #include <windows.h>
+
+#include <vector>
+
 #include "arc/config.h"
 
 namespace arc::app {

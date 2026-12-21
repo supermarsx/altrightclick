@@ -224,7 +224,7 @@ int main(int argc, char **argv) {
          run_as_service = false;
     bool run_as_monitor = false;
     bool launched_by_monitor = false;
-    unsigned long monitor_parent_pid = 0;
+    std::uint32_t monitor_parent_pid = 0;
     bool do_task_install = false, do_task_uninstall = false, do_task_update = false, do_task_status = false;
     bool do_status = false;
     bool do_status_json = false;
@@ -277,7 +277,7 @@ int main(int argc, char **argv) {
             run_as_monitor = true;
         } else if (a == "--parent" && i + 1 < argc) {
             try {
-                monitor_parent_pid = static_cast<unsigned long>(std::stoul(argv[++i]));
+                monitor_parent_pid = static_cast<std::uint32_t>(std::stoul(argv[++i]));
             } catch (...) {
                 monitor_parent_pid = 0;
             }

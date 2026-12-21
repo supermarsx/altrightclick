@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #include <chrono>
+#include <cstdint>
 
 namespace arc { namespace persistence {
 
@@ -36,7 +37,7 @@ bool spawn_monitor(const std::wstring &exe_path, const std::string &config_path)
  * @param config_path Optional config path to pass through.
  * @return 0 on normal completion.
  */
-int run_monitor(unsigned long parent_pid, const std::wstring &exe_path, const std::wstring &config_path);
+int run_monitor(std::uint32_t parent_pid, const std::wstring &exe_path, const std::wstring &config_path);
 
 /**
  * @brief Returns the path to the intentional-exit marker file.

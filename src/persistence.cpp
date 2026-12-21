@@ -186,7 +186,7 @@ static std::vector<std::chrono::system_clock::time_point> load_restart_history(c
     std::string line;
     while (std::getline(in, line)) {
         try {
-            long long secs = std::stoll(line);
+            const auto secs = std::stoll(line);
             entries.emplace_back(std::chrono::system_clock::time_point(std::chrono::seconds(secs)));
         } catch (...) {
         }
@@ -216,7 +216,7 @@ static void clear_restart_history(const std::filesystem::path &path) {
     std::filesystem::remove(path, ec);
 }
 
-int run_monitor(unsigned long parent_pid, const std::wstring &exe_path, const std::wstring &config_path) {
+int run_monitor(std::uint32_t parent_pid, const std::wstring &exe_path, const std::wstring &config_path) {
     // Load persistence tuning from config if provided
     int maxRestarts = 5;
     int windowSec = 60;
@@ -231,7 +231,8 @@ int run_monitor(unsigned long parent_pid, const std::wstring &exe_path, const st
         backoffMaxMs = cfg.persistence_backoff_max_ms;
     }
     // Wait for parent exit or a graceful-stop signal
-    HANDLE hParent = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(parent_pid));
+    HANDLE hParent =
+        OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(parent_pid));
     std::wstring stopName = stop_event_name(static_cast<DWORD>(parent_pid));
     HANDLE hStop = CreateEventW(nullptr, TRUE, FALSE, stopName.c_str());
     if (hParent) {
@@ -350,7 +351,8 @@ std::wstring intent_marker_path() {
  */
 void write_intent_marker() {
     std::wstring p = intent_marker_path();
-    HANDLE h = CreateFileW(p.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE h = CreateFileW(p.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                           nullptr);
     if (h != INVALID_HANDLE_VALUE) {
         CloseHandle(h);
     }

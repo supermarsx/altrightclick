@@ -9,6 +9,7 @@
  */
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace arc { namespace log {
@@ -69,7 +70,7 @@ void stop_async();
  * @param err Windows error code (e.g., GetLastError()).
  * @return Human-readable message text.
  */
-std::string last_error_message(uint32_t err);
+std::string last_error_message(std::uint32_t err);
 
 /**
  * @brief Enables or disables inclusion of Windows thread ids in log lines.
@@ -86,7 +87,7 @@ void set_include_thread_id(bool enabled);
  */
 class LogScope {
  public:
-    LogScope(const char *name, LogLevel lvl = LogLevel::Debug);
+    explicit LogScope(const char *name, LogLevel lvl = LogLevel::Debug);
     ~LogScope();
 
  private:

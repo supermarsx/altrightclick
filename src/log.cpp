@@ -15,6 +15,8 @@
 #include <windows.h>
 
 #include <chrono>
+#include <condition_variable>
+#include <cstdint>
 #include <ctime>
 #include <deque>
 #include <fstream>
@@ -22,6 +24,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <cstdio>
 #include <atomic>
@@ -102,7 +105,7 @@ void set_file(const std::string &path) {
 }
 
 /** Returns a UTF-8 message string for a Windows error code. */
-std::string last_error_message(uint32_t err) {
+std::string last_error_message(std::uint32_t err) {
     wchar_t *buf = nullptr;
     DWORD flags = FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS;
     DWORD len = FormatMessageW(flags, nullptr, static_cast<DWORD>(err), 0, reinterpret_cast<LPWSTR>(&buf), 0, nullptr);

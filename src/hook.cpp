@@ -11,7 +11,6 @@
  */
 
 #include "arc/hook.h"
-#include "arc/click.h"
 
 #include <windows.h>
 
@@ -22,6 +21,7 @@
 #include <memory>
 #include <utility>
 
+#include "arc/click.h"
 #include "arc/config.h"
 #include "arc/log.h"
 
@@ -40,7 +40,7 @@ std::thread g_hookThread;                        ///< Hook worker thread handle.
 
 using Settings = arc::config::Config;
 std::shared_ptr<const Settings> g_config = std::make_shared<const Settings>();
-std::shared_ptr<const Settings> g_gesture_config; // Worker thread only; settings pinned from down to up.
+std::shared_ptr<const Settings> g_gesture_config;  // Worker thread only; settings pinned from down to up.
 // Click/drag discrimination
 bool g_tracking = false;                         ///< Tracking a potential click between down/up.
 POINT g_startPt{0, 0};                           ///< Mouse position at button down.
@@ -176,8 +176,10 @@ LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
             }
         } else if (is_up(wParam, pMouse)) {
             if (g_tracking) {
-                const bool within_move_radius = arc::click::nearby(pMouse->pt.x, pMouse->pt.y, g_startPt.x, g_startPt.y, cfg->move_radius_px);
-                const bool context = arc::click::translate(GetTickCount(), g_downTick, cfg->click_time_ms, within_move_radius);
+                const bool within_move_radius =
+                    arc::click::nearby(pMouse->pt.x, pMouse->pt.y, g_startPt.x, g_startPt.y, cfg->move_radius_px);
+                const bool context =
+                    arc::click::translate(GetTickCount(), g_downTick, cfg->click_time_ms, within_move_radius);
                 DWORD down = MOUSEEVENTF_RIGHTDOWN, up = MOUSEEVENTF_RIGHTUP;
                 DWORD data = 0;
                 if (!context) {
