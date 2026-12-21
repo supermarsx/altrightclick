@@ -176,8 +176,8 @@ LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
             }
         } else if (is_up(wParam, pMouse)) {
             if (g_tracking) {
-                const bool near = arc::click::nearby(pMouse->pt.x, pMouse->pt.y, g_startPt.x, g_startPt.y, cfg->move_radius_px);
-                const bool context = arc::click::translate(GetTickCount(), g_downTick, cfg->click_time_ms, near);
+                const bool within_move_radius = arc::click::nearby(pMouse->pt.x, pMouse->pt.y, g_startPt.x, g_startPt.y, cfg->move_radius_px);
+                const bool context = arc::click::translate(GetTickCount(), g_downTick, cfg->click_time_ms, within_move_radius);
                 DWORD down = MOUSEEVENTF_RIGHTDOWN, up = MOUSEEVENTF_RIGHTUP;
                 DWORD data = 0;
                 if (!context) {

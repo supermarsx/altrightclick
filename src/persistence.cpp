@@ -23,6 +23,8 @@
 
 namespace arc::persistence {
 
+static std::wstring appdata_dir();
+
 /// Tracks the PID of the currently running monitor child (if any).
 static std::atomic<DWORD> g_monitorPid{0};
 
