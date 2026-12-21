@@ -18,7 +18,10 @@
  * by the Windows ICO format. No external libraries are needed.
  */
 
+#include <algorithm>
 #include <cstdint>
+#include <iostream>
+#include <limits>
 #include <vector>
 #include <fstream>
 #include <array>
@@ -108,6 +111,13 @@ static std::vector<uint8_t> generate_mouse(int w, int h) {
     int scy = cy * SS;
     int srx = rx * SS;
     int sry = ry * SS;
+    // The squared supersampled radii already exceed 32-bit arithmetic
+    // when multiplied at icon sizes 256 and 512.
+    const std::int64_t rx2 = static_cast<std::int64_t>(srx) * srx;
+    const std::int64_t ry2 = static_cast<std::int64_t>(sry) * sry;
+    const auto in_ellipse = [=](std::int64_t dx, std::int64_t dy) {
+        return dx * dx * ry2 + dy * dy * rx2 <= rx2 * ry2;
+    };
     int sfall_offset = fall_offset * SS;
     int strail_length = trail_length; // keep same steps
 
@@ -119,7 +129,7 @@ static std::vector<uint8_t> generate_mouse(int w, int h) {
             for(int x=0;x<sw;x++){
                 int dx = x - scx;
                 int dy = y - (scy - yshift) + SS;
-                if((dx*dx)*sry*sry + (dy*dy)*srx*srx <= srx*srx*sry*sry){
+                if (in_ellipse(dx, dy)) {
                     int i=(y*sw+x)*4;
                     uint8_t trail_a = uint8_t(255 * a);
                     if(trail_a){
@@ -140,7 +150,7 @@ static std::vector<uint8_t> generate_mouse(int w, int h) {
         for(int x=0;x<sw;x++){
             int dx = x - scx;
             int dy = y - scy + SS;
-            if((dx*dx)*sry*sry + (dy*dy)*srx*srx <= srx*srx*sry*sry){
+            if (in_ellipse(dx, dy)) {
                 smask[y*sw+x]=1;
                 sset(x,y,200,238,200,255);
             }
@@ -322,18 +332,17 @@ static std::vector<uint8_t> png_from_rgba(int w, int h, const std::vector<uint8_
             return out;
         }
 
-        // read IStream to HGLOBAL
-        HGLOBAL hg = NULL;
-        if (GetHGlobalFromStream(istream, &hg) != S_OK) {
-            istream->Release();
-            return out;
-        }
-        SIZE_T sz = GlobalSize(hg);
-        void* data = GlobalLock(hg);
-        if (data) {
-            out.resize(sz);
-            memcpy(out.data(), data, sz);
-            GlobalUnlock(hg);
+        // Stream length can be smaller than allocated HGLOBAL capacity.
+        STATSTG stat{};
+        LARGE_INTEGER start{};
+        if (istream->Stat(&stat, STATFLAG_NONAME) == S_OK &&
+            stat.cbSize.QuadPart > 0 && stat.cbSize.QuadPart <= std::numeric_limits<ULONG>::max() &&
+            istream->Seek(start, STREAM_SEEK_SET, nullptr) == S_OK) {
+            const auto length = static_cast<ULONG>(stat.cbSize.QuadPart);
+            ULONG read = 0;
+            out.resize(length);
+            if (istream->Read(out.data(), length, &read) != S_OK || read != length)
+                out.clear();
         }
     }
     istream->Release();
@@ -349,62 +358,59 @@ static std::vector<uint8_t> png_from_rgba(int w, int h, const std::vector<uint8_
  * @return true on success, false on IO/encoding failure.
  */
 static bool write_ico_file(const char *outpath, const std::vector<int> &sizes) {
-    std::ofstream f(outpath, std::ios::binary);
-    if (!f)
+    if (sizes.empty() || sizes.size() > 256)
         return false;
-    // ICONDIR
-    f.put(0); f.put(0); // reserved
-    f.put(1); f.put(0); // type 1 = icon
-    uint16_t count = (uint16_t)sizes.size();
-    f.put((uint8_t)(count & 0xFF)); f.put((uint8_t)((count>>8)&0xFF));
-    // Reserve space for entries
-    std::streampos entries_pos = f.tellp();
-    for(size_t i=0;i<sizes.size();i++){
-        for(int j=0;j<16;j++) f.put(0);
-    }
-    struct ImgInfo { uint32_t sizeBytes; uint32_t offset; uint8_t width; uint8_t height; std::vector<uint8_t> data; };
-    std::vector<ImgInfo> imgs;
-    for(int s : sizes){
+
+    // Pre-encode and validate before touching the destination. An ICO
+    // directory stores one byte per dimension; 0 encodes exactly 256.
+    std::array<bool, 257> seen{};
+    struct Image {
+        uint8_t dimension;
+        std::vector<uint8_t> bytes;
+    };
+    std::vector<Image> images;
+    for (const int size : sizes) {
+        if (size < 1 || size > 256 || seen[size])
+            return false;
+        seen[size] = true;
+        const auto pixels = generate_mouse(size, size);
+        std::vector<uint8_t> bytes;
 #ifdef _WIN32
-        if(s==256){
-            auto rgba = generate_mouse(s,s);
-            auto png = png_from_rgba(s,s,rgba);
-            ImgInfo info;
-            info.sizeBytes = (uint32_t)png.size();
-            info.offset = (uint32_t)f.tellp();
-            info.width = 0; // 0 means 256
-            info.height = 0;
-            info.data = std::move(png);
-            imgs.push_back(std::move(info));
-            f.write((char*)imgs.back().data.data(), imgs.back().data.size());
-            continue;
-        }
+        if (size == 256)
+            bytes = png_from_rgba(size, size, pixels);
+        else
 #endif
-        auto bmp = generate_mouse(s,s);
-        auto img = make_bmp_masked(s,s,bmp);
-        ImgInfo info;
-        info.sizeBytes = (uint32_t)img.size();
-        info.offset = (uint32_t)f.tellp();
-        info.width = (uint8_t)s;
-        info.height = (uint8_t)s;
-        info.data = std::move(img);
-        imgs.push_back(std::move(info));
-        f.write((char*)imgs.back().data.data(), imgs.back().data.size());
+            bytes = make_bmp_masked(size, size, pixels);
+        if (bytes.empty())
+            return false;
+        images.push_back({static_cast<uint8_t>(size == 256 ? 0 : size), std::move(bytes)});
     }
-    // go back and write directory entries
-    f.seekp(entries_pos);
-    for(const auto &info : imgs){
-        f.put(info.width); // width
-        f.put(info.height); // height
-        f.put(0); // color count
-        f.put(0); // reserved
-        write_le16(f, 1); // planes
-        write_le16(f, 32); // bitcount
-        write_le(f, info.sizeBytes);
-        write_le(f, info.offset);
+
+    std::ofstream file(outpath, std::ios::binary);
+    if (!file)
+        return false;
+    write_le16(file, 0);  // reserved
+    write_le16(file, 1);  // icon
+    write_le16(file, static_cast<uint16_t>(images.size()));
+    auto offset = static_cast<uint32_t>(6 + 16 * images.size());
+    for (const auto &image : images) {
+        file.put(static_cast<char>(image.dimension));
+        file.put(static_cast<char>(image.dimension));
+        file.put(0);  // color count
+        file.put(0);  // reserved
+        write_le16(file, 1);   // planes
+        write_le16(file, 32);  // bit depth
+        const auto length = static_cast<uint32_t>(image.bytes.size());
+        write_le(file, length);
+        write_le(file, offset);
+        offset += length;
     }
-    f.close();
-    return true;
+    for (const auto &image : images) {
+        file.write(reinterpret_cast<const char *>(image.bytes.data()),
+                   static_cast<std::streamsize>(image.bytes.size()));
+    }
+    file.close();
+    return !file.fail();
 }
 
 /**
@@ -483,27 +489,35 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
     // Initialize GDI+ for PNG encoding
     GdiplusStartupInput gdiplusStartupInput;
-    ULONG_PTR gdiplusToken;
-    GdiplusStartup(&gdiplusToken, &gdiplusStartupInput, NULL);
+    ULONG_PTR gdiplusToken{};
+    if (GdiplusStartup(&gdiplusToken, &gdiplusStartupInput, nullptr) != Ok) {
+        std::cerr << "Could not initialize the icon PNG encoder\n";
+        return 1;
+    }
 #endif
-    // Write a minimal compatible ICO (32,16) to the requested path so RC is happy
-    write_ico_file(outpath, std::vector<int>{32,16});
     // Also write a multi-size ICO for richer assets and testing (include 256 for HD)
     std::string outstr = outpath;
     size_t pos = outstr.find_last_of("/\\");
     std::string dir = (pos==std::string::npos) ? std::string() : outstr.substr(0,pos+1);
     std::string multi = dir + "altrightclick_multi.ico";
-    std::vector<int> multi_sizes = {512,256,64,48,32,16};
-    write_ico_file(multi.c_str(), multi_sizes);
+    const std::vector<int> multi_sizes{256, 64, 48, 32, 16};
+    const bool success =
+        (outstr == multi || write_ico_file(outpath, {32, 16})) && write_ico_file(multi.c_str(), multi_sizes);
 
-    // Export per-size BMPs for quick review (write 32-bit BMP files)
-    for(int s : multi_sizes){
-        auto bmp = generate_mouse(s,s);
-        std::string bmp_path = dir + "altrightclick_" + std::to_string(s) + ".bmp";
-        write_bmp_file(bmp_path, s, s, bmp);
+    if (success) {
+        // Keep 512 as a standalone preview, not as an ICO entry.
+        for (int size : {512, 256, 64, 48, 32, 16}) {
+            const auto pixels = generate_mouse(size, size);
+            const auto bmp_path = dir + "altrightclick_" + std::to_string(size) + ".bmp";
+            write_bmp_file(bmp_path, size, size, pixels);
+        }
     }
 #ifdef _WIN32
     GdiplusShutdown(gdiplusToken);
 #endif
+    if (!success) {
+        std::cerr << "Failed to write a valid icon: " << multi << '\n';
+        return 1;
+    }
     return 0;
 }

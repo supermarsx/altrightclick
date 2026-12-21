@@ -1,129 +1,116 @@
 /**
  * @file icon_test.cpp
- * @brief Validate that the generated ICO contains expected sizes and payloads.
+ * @brief Validate the resource icon's directory and encoded payloads.
  */
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
 #include <iterator>
-#include <string>
 #include <vector>
 
-struct IconEntry {
-    uint8_t width;
-    uint8_t height;
-    uint8_t colorCount;
-    uint8_t reserved;
-    uint16_t planes;
-    uint16_t bitCount;
-    uint32_t bytesInRes;
-    uint32_t imageOffset;
-};
+using Bytes = std::vector<uint8_t>;
 
-static uint16_t read16(const std::vector<uint8_t> &buf, size_t offset) {
+static uint16_t read16(const Bytes &buf, size_t offset) {
     return static_cast<uint16_t>(buf[offset] | (buf[offset + 1] << 8));
 }
 
-static uint32_t read32(const std::vector<uint8_t> &buf, size_t offset) {
-    return (static_cast<uint32_t>(buf[offset]) | (static_cast<uint32_t>(buf[offset + 1]) << 8) |
-            (static_cast<uint32_t>(buf[offset + 2]) << 16) | (static_cast<uint32_t>(buf[offset + 3]) << 24));
+static uint32_t read32le(const Bytes &buf, size_t offset) {
+    uint32_t value = 0;
+    for (size_t i = 0; i < 4; ++i)
+        value |= static_cast<uint32_t>(buf[offset + i]) << (8 * i);
+    return value;
 }
 
-static bool has_png_signature(const std::vector<uint8_t> &buf, size_t offset) {
-    static const uint8_t sig[] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
-    if (offset + sizeof(sig) > buf.size())
+static uint32_t read32be(const Bytes &buf, size_t offset) {
+    uint32_t value = 0;
+    for (size_t i = 0; i < 4; ++i)
+        value = (value << 8) | buf[offset + i];
+    return value;
+}
+
+static bool png_matches(const Bytes &buf, size_t offset, size_t length, int size) {
+    const std::array<uint8_t, 8> sig{{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}};
+    if (length < 33 || !std::equal(sig.begin(), sig.end(), buf.begin() + offset))
         return false;
-    for (size_t i = 0; i < sizeof(sig); ++i) {
-        if (buf[offset + i] != sig[i])
+    const size_t end = offset + length;
+    size_t cursor = offset + sig.size();
+    if (read32be(buf, cursor) != 13 || read32be(buf, cursor + 4) != 0x49484452 ||
+        read32be(buf, cursor + 8) != static_cast<uint32_t>(size) ||
+        read32be(buf, cursor + 12) != static_cast<uint32_t>(size))
+        return false;
+    bool image_data = false;
+    while (end - cursor >= 12) {
+        const size_t chunk_len = read32be(buf, cursor);
+        const uint32_t chunk_type = read32be(buf, cursor + 4);
+        if (chunk_len > end - cursor - 12)
             return false;
+        cursor += chunk_len + 12;
+        if (chunk_type == 0x49444154 && chunk_len != 0)  // IDAT
+            image_data = true;
+        if (chunk_type == 0x49454e44)  // IEND
+            return image_data && chunk_len == 0 && cursor == end;
     }
-    return true;
+    return false;
 }
 
-static bool has_bmp_header(const std::vector<uint8_t> &buf, size_t offset) {
-    if (offset + 4 > buf.size())
-        return false;
-    uint32_t biSize = read32(buf, offset);
-    return biSize == 40;
+static bool dib_matches(const Bytes &buf, size_t offset, size_t length, uint32_t size) {
+    const uint32_t mask_stride = ((size + 31) / 32) * 4;
+    return length == 40 + size * (size * 4 + mask_stride) &&
+           read32le(buf, offset) == 40 && read32le(buf, offset + 4) == size &&
+           read32le(buf, offset + 8) == size * 2 && read16(buf, offset + 12) == 1 &&
+           read16(buf, offset + 14) == 32 && read32le(buf, offset + 16) == 0;
 }
 
 int main(int argc, char **argv) {
-    const char *path = "build/x64/altrightclick.ico";
-    if (argc > 1)
-        path = argv[1];
+    const char *path = argc > 1 ? argv[1] : "build/x64/altrightclick_multi.ico";
     std::ifstream in(path, std::ios::binary);
     if (!in) {
         std::cerr << "failed to open " << path << "\n";
         return 2;
     }
-    std::vector<uint8_t> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (data.size() < 6) {
-        std::cerr << "file too small for ICO header\n";
+    const Bytes data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::array<int, 5> sizes{{256, 64, 48, 32, 16}};
+    const size_t payload_start = 6 + sizes.size() * 16;
+    if (data.size() < payload_start || read16(data, 0) != 0 || read16(data, 2) != 1 ||
+        read16(data, 4) != sizes.size()) {
+        std::cerr << "invalid ICO directory, expected exactly five images\n";
         return 3;
     }
-    uint16_t reserved = read16(data, 0);
-    uint16_t type = read16(data, 2);
-    uint16_t count = read16(data, 4);
-    if (reserved != 0 || type != 1 || count == 0) {
-        std::cerr << "invalid ICONDIR header\n";
-        return 4;
-    }
-    size_t need = 6 + static_cast<size_t>(count) * 16;
-    if (data.size() < need) {
-        std::cerr << "file too small for directory entries\n";
-        return 5;
-    }
-    std::vector<IconEntry> entries;
-    entries.reserve(count);
-    for (uint16_t i = 0; i < count; ++i) {
-        size_t off = 6 + static_cast<size_t>(i) * 16;
-        IconEntry e{};
-        e.width = data[off + 0];
-        e.height = data[off + 1];
-        e.colorCount = data[off + 2];
-        e.reserved = data[off + 3];
-        e.planes = read16(data, off + 4);
-        e.bitCount = read16(data, off + 6);
-        e.bytesInRes = read32(data, off + 8);
-        e.imageOffset = read32(data, off + 12);
-        entries.push_back(e);
-    }
-    std::vector<int> want = {256, 64, 48, 32, 16};
-    for (int sz : want) {
-        bool found = false;
-        for (const auto &e : entries) {
-            int w = (e.width == 0) ? 256 : e.width;
-            if (w == sz) {
-                found = true;
-                if (e.bytesInRes == 0) {
-                    std::cerr << "entry for " << sz << "px has zero length\n";
-                    return 6;
-                }
-                size_t end = static_cast<size_t>(e.imageOffset) + static_cast<size_t>(e.bytesInRes);
-                if (end > data.size()) {
-                    std::cerr << "entry for " << sz << "px points outside file\n";
-                    return 7;
-                }
-                if (sz == 256) {
-                    if (!has_png_signature(data, e.imageOffset)) {
-                        std::cerr << "256px entry missing PNG signature\n";
-                        return 8;
-                    }
-                } else {
-                    if (!has_bmp_header(data, e.imageOffset)) {
-                        std::cerr << "entry for " << sz << "px missing BITMAPINFOHEADER\n";
-                        return 9;
-                    }
-                }
-                break;
-            }
+    std::array<bool, 5> found{};
+    size_t next_offset = payload_start;
+    for (size_t i = 0; i < sizes.size(); ++i) {
+        const size_t entry = 6 + i * 16;
+        const int width = data[entry] == 0 ? 256 : data[entry];
+        const int height = data[entry + 1] == 0 ? 256 : data[entry + 1];
+        const auto size = std::find(sizes.begin(), sizes.end(), width);
+        const size_t index = static_cast<size_t>(size - sizes.begin());
+        if (size == sizes.end() || width != height || found[index] || data[entry + 3] != 0 ||
+            read16(data, entry + 4) != 1 || read16(data, entry + 6) != 32) {
+            std::cerr << "invalid or duplicate directory entry for " << width << "x" << height << "\n";
+            return 4;
         }
-        if (!found) {
-            std::cerr << "missing size " << sz << "\n";
-            return 10;
+        found[index] = true;
+        const size_t length = read32le(data, entry + 8);
+        const size_t offset = read32le(data, entry + 12);
+        if (offset != next_offset || length == 0 || offset > data.size() || length > data.size() - offset) {
+            std::cerr << "invalid payload bounds for " << width << "px\n";
+            return 5;
         }
+        const bool ok = width == 256 ? png_matches(data, offset, length, width)
+                                     : dib_matches(data, offset, length, static_cast<uint32_t>(width));
+        if (!ok) {
+            std::cerr << "unexpected encoded asset for " << width << "px\n";
+            return 6;
+        }
+        next_offset = offset + length;
     }
-    std::cout << "ICO payload OK (" << entries.size() << " entries)\n";
+    if (next_offset != data.size()) {
+        std::cerr << "unexpected bytes after icon payloads\n";
+        return 7;
+    }
+    std::cout << "ICO directory and PNG/DIB payloads OK\n";
     return 0;
 }
