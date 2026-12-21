@@ -1,5 +1,5 @@
 name: Native Verification
-run-name: Native Windows tests and fresh source coverage
+run-name: Verify the native Windows icon and source coverage
 
 on:
   push:
