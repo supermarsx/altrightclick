@@ -52,12 +52,21 @@ std::wstring quote(const std::wstring &s) {
  *         schtasks returns a non-zero exit code.
  */
 bool run_schtasks(const std::wstring &args) {
-    std::wstring cmd = L"schtasks.exe " + args;
+    // Never resolve an administrative tool against the current directory or PATH.
+    wchar_t system_dir[MAX_PATH + 1]{};
+    const UINT capacity = static_cast<UINT>(sizeof(system_dir) / sizeof(system_dir[0]));
+    UINT length = GetSystemDirectoryW(system_dir, capacity);
+    if (!length || length >= capacity) {
+        arc::log::error("Cannot resolve the Windows system directory");
+        return false;
+    }
+    const std::wstring exe = std::wstring(system_dir, length) + L"\\schtasks.exe";
+    std::wstring cmd = L"\"" + exe + L"\" " + args;
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
     std::wstring mutable_cmd = cmd;
-    if (!CreateProcessW(nullptr, mutable_cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si,
+    if (!CreateProcessW(exe.c_str(), mutable_cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si,
                         &pi)) {
         arc::log::error("CreateProcessW(schtasks) failed: " + arc::log::last_error_message(GetLastError()));
         return false;

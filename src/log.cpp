@@ -28,7 +28,7 @@
 
 namespace {
 std::mutex g_logMutex;
-arc::log::LogLevel g_level = arc::log::LogLevel::Info;
+std::atomic<arc::log::LogLevel> g_level{arc::log::LogLevel::Info};
 std::ofstream g_logFile;
 bool g_logToFile = false;
 bool g_async = false;
@@ -133,8 +133,6 @@ void start_async() {
             }
             auto s = std::move(g_queue.front());
             g_queue.pop_front();
-            // unlock during IO
-            lk.unlock();
             // write to console
             fwrite(s.data(), 1, s.size(), stdout);
             fflush(stdout);
@@ -142,7 +140,6 @@ void start_async() {
                 g_logFile << s;
                 g_logFile.flush();
             }
-            lk.lock();
         }
     });
 }
@@ -182,7 +179,7 @@ LogScope::~LogScope() {
  * enabled, enqueues the line; otherwise writes synchronously.
  */
 void write(LogLevel lvl, const std::string &msg) {
-    if (static_cast<int>(lvl) > static_cast<int>(g_level))
+    if (static_cast<int>(lvl) > static_cast<int>(g_level.load()))
         return;
     std::ostringstream line;
     line << '[' << timestamp() << "] [" << level_name(lvl) << ']';
@@ -191,8 +188,8 @@ void write(LogLevel lvl, const std::string &msg) {
     }
     line << ' ' << msg << '\n';
     auto s = line.str();
+    std::lock_guard<std::mutex> lk(g_logMutex);
     if (g_async) {
-        std::lock_guard<std::mutex> lk(g_logMutex);
         g_queue.emplace_back(std::move(s));
         g_cv.notify_one();
     } else {
@@ -200,7 +197,6 @@ void write(LogLevel lvl, const std::string &msg) {
         fwrite(s.data(), 1, s.size(), stream);
         fflush(stream);
         if (g_logToFile) {
-            std::lock_guard<std::mutex> lk(g_logMutex);
             g_logFile << s;
             g_logFile.flush();
         }

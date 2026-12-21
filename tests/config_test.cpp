@@ -139,16 +139,17 @@ int main() {
         std::remove(out.c_str());
     }
 
-    // default_path prefers exe_dir\\config.ini when present
+    // Path precedence uses synthetic directories only. Never open or unlink
+    // default_path(): that may be someone's real roaming or portable config.
     {
-        std::string exe_dir_cfg = arc::config::default_path().u8string();
-        // Ensure file exists at exe dir by writing to resolved path
-        std::ofstream f(exe_dir_cfg, std::ios::app);
-        f << "# temp\n";
-        f.close();
-        std::string pick = arc::config::default_path().u8string();
-        expect(pick == exe_dir_cfg, "default_path prefers exe dir when present");
-        std::remove(exe_dir_cfg.c_str());
+        const auto portable = std::filesystem::current_path() / "portable";
+        const auto profile = std::filesystem::current_path() / "profile";
+        std::filesystem::create_directories(portable);
+        const auto fallback = profile / "altrightclick" / "config.ini";
+        expect(arc::config::select_path(portable, profile) == fallback, "roaming fallback");
+        expect(arc::config::select_path(portable, {}) == portable / "config.ini", "lookup failure fallback");
+        std::ofstream(portable / "config.ini") << "enabled=false\n";
+        expect(arc::config::select_path(portable, profile) == portable / "config.ini", "portable takes precedence");
     }
 
     std::printf("[OK] config tests passed\n");

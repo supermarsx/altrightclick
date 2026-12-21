@@ -205,10 +205,17 @@ LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             GetCursorPos(&pt);
             SetForegroundWindow(hwnd);
             auto *ctx = reinterpret_cast<arc::tray::TrayContext *>(GetWindowLongPtr(hwnd, GWLP_USERDATA));
-            HMENU menu = create_tray_menu(ctx);
+            HMENU menu;
+            if (ctx) {
+                std::lock_guard<std::mutex> lock(ctx->config_mutex);
+                menu = create_tray_menu(ctx);
+            } else {
+                menu = create_tray_menu(nullptr);
+            }
             UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, nullptr);
             DestroyMenu(menu);
             if (ctx) {
+                std::lock_guard<std::mutex> lock(ctx->config_mutex);
                 switch (cmd) {
                 case kMenuToggleEnabled:
                     ctx->cfg.enabled = !ctx->cfg.enabled;
@@ -394,7 +401,7 @@ bool start(const std::wstring &tooltip, TrayContext *ctx) {
             return;
         }
         MSG msg;
-        while (GetMessage(&msg, nullptr, 0, 0)) {
+        while (GetMessage(&msg, nullptr, 0, 0) > 0) {
             TranslateMessage(&msg);
             DispatchMessage(&msg);
         }

@@ -11,6 +11,7 @@
 #include <windows.h>
 #include <string>
 #include <atomic>
+#include <mutex>
 #include <filesystem>
 
 namespace arc { namespace config { struct Config; } }
@@ -28,6 +29,7 @@ struct TrayContext {
     const std::filesystem::path &config_path;
     /** Stop signal; set to true when user clicks Exit in the tray. */
     std::atomic<bool> &exit_requested;
+    mutable std::mutex config_mutex;
 };
 
 /**

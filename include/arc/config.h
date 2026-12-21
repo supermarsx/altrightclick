@@ -97,6 +97,8 @@ struct Config {
  */
 Config load(const std::filesystem::path &path);
 
+std::filesystem::path select_path(const std::filesystem::path &exe_dir, const std::filesystem::path &roaming);
+
 /**
  * @brief Computes the default configuration file path.
  *

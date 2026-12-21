@@ -1,79 +1,71 @@
 name: Coverage
 
+# Deliberately separate from Test > Build > Rolling Release.
 on:
-  push:
-    branches: [ main ]
-  pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: native-verification-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  coverage-x64:
-    name: Coverage (x64)
-    runs-on: windows-latest
+  test:
+    if: github.ref == 'refs/heads/main'
+    name: Native Debug tests (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            arch: x64
+            python: x64
+          - runner: windows-11-arm
+            arch: ARM64
+            python: arm64
+    runs-on: ${{ matrix.runner }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Configure (x64)
-        run: cmake -S . -B build/x64 -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=ProgramDatabase -DCMAKE_CXX_FLAGS_RELEASE="/Zi" -DCMAKE_EXE_LINKER_FLAGS_RELEASE="/DEBUG"
-
-      - name: Build (x64)
-        run: cmake --build build/x64 --config Release -- /m
-
-      - name: Install OpenCppCoverage
-        shell: pwsh
-        run: choco install OpenCppCoverage -y
-
-      - name: Generate coverage (Cobertura) and badge
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          architecture: ${{ matrix.python }}
+      - name: Validate coverage accounting
+        if: matrix.arch == 'x64'
+        run: python -m unittest discover -s tests -p check_coverage_test.py
+      - name: Configure
+        run: cmake -S . -B build/native -A ${{ matrix.arch }} -DBUILD_TESTING=ON
+      - name: Build Debug with PDBs
+        run: cmake --build build/native --config Debug --parallel
+      - name: Run native CTest
+        run: ctest --test-dir build/native -C Debug --output-on-failure --no-tests=error
+      - name: Install x64 coverage collector
+        if: matrix.arch == 'x64'
+        run: choco install OpenCppCoverage --version=0.9.9.0 -y --no-progress
+      - name: Measure native CTest subprocesses
+        if: matrix.arch == 'x64'
         shell: pwsh
         run: |
-          $cov = "coverage.xml"
-          $occ = "C:\\Program Files\\OpenCppCoverage\\OpenCppCoverage.exe"
-          $tests = Get-ChildItem -Path (Join-Path $PWD "build/x64/Release") -Filter "*test.exe" -ErrorAction SilentlyContinue
-          if (-not $tests) { Write-Host "No test executables found for coverage"; exit 0 }
-          $moduleArgs = @()
-          foreach ($t in $tests) { $moduleArgs += @('--modules', $t.FullName) }
-          # Create a runner script to execute all tests without ctest dependency
-          $runner = "run_tests.ps1"
-          "`$ErrorActionPreference='Stop'" | Out-File -FilePath $runner -Encoding UTF8
-          foreach ($t in $tests) { "& `"$($t.FullName)`"" | Out-File -FilePath $runner -Encoding UTF8 -Append }
-          & "$occ" --export_type "cobertura:$cov" --quiet --cover_children @moduleArgs --sources "$env:GITHUB_WORKSPACE" -- powershell -NoProfile -ExecutionPolicy Bypass -File $runner
-          if (!(Test-Path $cov)) { Write-Host "Coverage file not created"; exit 0 }
-          python -m pip install --upgrade pip
-          python -m pip install genbadge[all]
-          New-Item -Type Directory badges -ErrorAction SilentlyContinue | Out-Null
-          # Resolve genbadge console script (Windows places it under Python Scripts)
-          $scriptsDir = python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
-          $gen = Join-Path $scriptsDir "genbadge.exe"
-          if (Test-Path $gen) {
-            & "$gen" coverage -i $cov -o badges/coverage.svg
-          } else {
-            # Fallback to PATH
-            genbadge coverage -i $cov -o badges/coverage.svg
-          }
-
-      - name: Upload coverage artifacts
-        if: ${{ hashFiles('coverage.xml') != '' }}
+          $out = Join-Path $env:RUNNER_TEMP ("coverage-" + [guid]::NewGuid() + ".xml")
+          $exe = Join-Path $env:ProgramFiles "OpenCppCoverage/OpenCppCoverage.exe"
+          $bin = (Resolve-Path build/native/Debug).Path
+          $src = (Resolve-Path src).Path
+          $inc = (Resolve-Path include/arc).Path
+          & $exe --cover_children --modules "$bin*" --sources "$src*" --sources "$inc*" --export_type "cobertura:$out" -- (Get-Command ctest.exe).Source --test-dir build/native -C Debug --output-on-failure --no-tests=error
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path -LiteralPath $out -PathType Leaf)) { throw "No fresh coverage report" }
+          Copy-Item -LiteralPath $out -Destination build/native/coverage-native.xml
+          python scripts/check_coverage.py $out
+          exit $LASTEXITCODE
+      - name: Save coverage report (even when below target)
+        if: always() && matrix.arch == 'x64'
         uses: actions/upload-artifact@v4
         with:
-          name: coverage-x64
-          path: |
-            coverage.xml
-            badges/coverage.svg
-
-      - name: Commit coverage badge and XML
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && hashFiles('badges/coverage.svg') != '' }}
-        uses: stefanzweifel/git-auto-commit-action@v5
-        with:
-          commit_message: "chore(ci): update coverage badge and report"
-          branch: main
-          file_pattern: badges/coverage.svg coverage.xml
+          name: native-source-coverage
+          path: build/native/coverage-native.xml
+          if-no-files-found: error

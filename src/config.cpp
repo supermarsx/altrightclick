@@ -337,14 +337,14 @@ Config load(const std::filesystem::path &path) {
         } else if (key == "click_time_ms") {
             try {
                 unsigned int v = static_cast<unsigned int>(std::stoul(vall));
-                if (v > 0 && v < 5000)
+                if (v > 0 && v <= 5000)
                     cfg.click_time_ms = v;
             } catch (...) {
             }
         } else if (key == "move_radius_px") {
             try {
                 int v = std::stoi(vall);
-                if (v >= 0 && v < 100)
+                if (v >= 0 && v <= 100)
                     cfg.move_radius_px = v;
             } catch (...) {
             }
@@ -417,23 +417,21 @@ static std::filesystem::path get_exe_dir() {
  *
  * @return std::filesystem::path Default configuration file path.
  */
-std::filesystem::path default_path() {
-    // Prefer exe_dir\config.ini
-    std::filesystem::path local = get_exe_dir() / "config.ini";
-    std::ifstream f(local);
-    if (f.good())
+std::filesystem::path select_path(const std::filesystem::path &exe_dir, const std::filesystem::path &roaming) {
+    auto local = exe_dir / "config.ini";
+    if (std::ifstream(local).good() || roaming.empty())
         return local;
+    return roaming / "altrightclick" / "config.ini";
+}
 
-    // Fallback to %APPDATA%\altrightclick\config.ini
-    PWSTR appdataW = nullptr;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appdataW))) {
-        std::wstring wpath = std::wstring(appdataW) + L"\\altrightclick\\config.ini";
-        CoTaskMemFree(appdataW);
-        return std::filesystem::path(wpath);
-    } else {
-        arc::log::warn("SHGetKnownFolderPath failed; using local config path");
-    }
-    return local;  // fallback
+std::filesystem::path default_path() {
+    const auto exe_dir = get_exe_dir();
+    PWSTR data = nullptr;
+    std::filesystem::path roaming;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &data)) && data != nullptr)
+        roaming = data;
+    CoTaskMemFree(data);
+    return select_path(exe_dir, roaming);
 }
 
 /**

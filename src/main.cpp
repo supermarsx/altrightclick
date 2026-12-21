@@ -234,6 +234,11 @@ int main(int argc, char **argv) {
     int cli_persistence = -1;  // -1: no override, 0: disable, 1: enable
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
+        const bool takes_value = a == "--config" || a == "--log-level" || a == "--log-file" || a == "--parent";
+        if (takes_value && (i + 1 >= argc || argv[i + 1][0] == '\0' || argv[i + 1][0] == '-')) {
+            std::cerr << "Missing value for " << a << "\n";
+            return 2;
+        }
         if (a == "--config" && i + 1 < argc) {
             config_path = argv[++i];
         } else if (a == "--generate-config") {
@@ -284,6 +289,9 @@ int main(int argc, char **argv) {
         } else if (a == "--help" || a == "-h" || a == "-?") {
             print_help();
             return 0;
+        } else {
+            std::cerr << "Unknown option or missing value: " << a << "\n";
+            return 2;
         }
     }
 
@@ -470,12 +478,16 @@ int main(int argc, char **argv) {
     arc::log::info(std::string("altrightclick ") + ARC_VERSION);
     arc::log::info(std::string("Using config: ") + config_path);
     arc::hook::apply_hook_config(cfg);
-    arc::log::start_async();
 
     if (!cfg.enabled) {
         arc::log::info("altrightclick: disabled in config.");
         return 0;
     }
+
+    arc::log::start_async();
+    struct StopLogger {
+        ~StopLogger() { arc::log::stop_async(); }
+    } stop_logger;
 
     // Start hook + tray workers
     if (!arc::hook::start()) {
@@ -490,6 +502,7 @@ int main(int argc, char **argv) {
     std::atomic<bool> exitRequested{false};
     std::filesystem::path config_path_fs = std::filesystem::path(config_path);
     arc::tray::TrayContext trayCtx{cfg, config_path_fs, exitRequested};
+    const bool watch_at_start = cfg.watch_config;
     if (cfg.show_tray) {
         arc::tray::start(L"AltRightClick running (Alt+Left => Right)", &trayCtx);
     }
@@ -498,7 +511,7 @@ int main(int argc, char **argv) {
     std::atomic<bool> watchStop{false};
     std::thread watchThread;
     auto start_watch = [&]() {
-        if (!cfg.watch_config)
+        if (!watch_at_start)
             return;
         watchThread = std::thread([&]() {
             auto get_mtime = [](const std::wstring &p) -> ULONGLONG {
@@ -527,8 +540,11 @@ int main(int argc, char **argv) {
                     arc::log::set_include_thread_id(newCfg.log_thread_id);
                     if (!newCfg.log_file.empty())
                         arc::log::set_file(newCfg.log_file);
-                    arc::hook::apply_hook_config(newCfg);
-                    trayCtx.cfg = newCfg;
+                    {
+                        std::lock_guard<std::mutex> lock(trayCtx.config_mutex);
+                        arc::hook::apply_hook_config(newCfg);
+                        trayCtx.cfg = newCfg;
+                    }
                     arc::tray::notify(L"altrightclick", L"Configuration reloaded");
                     arc::log::info("Configuration reloaded");
                 }
@@ -544,8 +560,11 @@ int main(int argc, char **argv) {
             break;
         if (g_console_shutdown.load())
             break;
-        if (exit_hotkey_pressed(cfg))
-            break;
+        {
+            std::lock_guard<std::mutex> lock(trayCtx.config_mutex);
+            if (exit_hotkey_pressed(cfg))
+                break;
+        }
         Sleep(50);
     }
 
@@ -554,7 +573,6 @@ int main(int argc, char **argv) {
         watchThread.join();
     arc::tray::stop();
     arc::hook::stop();
-    arc::log::stop_async();
     // Mark intentional exit so persistence monitor (if any) does not relaunch us
     arc::persistence::write_intent_marker();
     return 0;

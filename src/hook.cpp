@@ -11,6 +11,7 @@
  */
 
 #include "arc/hook.h"
+#include "arc/click.h"
 
 #include <windows.h>
 
@@ -18,6 +19,7 @@
 #include <thread>
 #include <vector>
 #include <future>
+#include <memory>
 #include <utility>
 
 #include "arc/config.h"
@@ -28,34 +30,21 @@ namespace {
 /** Private hook state kept in-process. */
 struct HookState {
     std::atomic<HHOOK> mouse_hook{nullptr};      ///< Current WH_MOUSE_LL hook handle.
-    std::atomic<unsigned int> modifier_vk{VK_MENU};  ///< Legacy single modifier (default ALT).
 } g_state;
 
-std::atomic<bool> g_enabled{true};               ///< Master enable flag.
-bool g_ignore_injected = true;                   ///< Skip externally injected events.
-std::atomic<bool> g_disable_right_click{true};   ///< When true, convert right-clicks into left-clicks.
 const ULONG_PTR kArcInjectedTag = 0xA17C1C00;    ///< Tag for events we inject via SendInput.
 
 std::atomic<bool> g_hookRunning{false};          ///< Worker thread running flag.
 DWORD g_hookThreadId = 0;                        ///< Hook worker thread id for PostThreadMessage.
 std::thread g_hookThread;                        ///< Hook worker thread handle.
 
-std::vector<unsigned int> g_modifier_combo;      ///< Optional combo of modifier VKs.
-arc::config::Config::Trigger g_trigger = arc::config::Config::Trigger::Left;  ///< Source button to translate.
-
+using Settings = arc::config::Config;
+std::shared_ptr<const Settings> g_config = std::make_shared<const Settings>();
+std::shared_ptr<const Settings> g_gesture_config; // Worker thread only; settings pinned from down to up.
 // Click/drag discrimination
 bool g_tracking = false;                         ///< Tracking a potential click between down/up.
 POINT g_startPt{0, 0};                           ///< Mouse position at button down.
 DWORD g_downTick = 0;                            ///< Tick count at button down.
-unsigned int g_clickTimeMs = 250;                ///< Max duration (ms) to consider a click.
-int g_moveRadius = 6;                            ///< Max movement radius (px) to consider a click.
-
-/** Returns squared distance between two points (avoids sqrt). */
-static inline int distance_sq(POINT a, POINT b) {
-    int dx = a.x - b.x;
-    int dy = a.y - b.y;
-    return dx * dx + dy * dy;
-}
 }  // namespace
 
 namespace arc::hook {
@@ -74,8 +63,11 @@ namespace arc::hook {
  * Returns 1 to consume events we translate; otherwise delegates to next hook.
  */
 LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
-    if (nCode == HC_ACTION) {
-        if (!g_enabled.load()) {
+    if (nCode == HC_ACTION && lParam != 0) {
+        const auto live = std::atomic_load(&g_config);
+        const auto cfg = (g_tracking && g_gesture_config) ? g_gesture_config : live;
+        const auto g_trigger = cfg->trigger;
+        if (!cfg->enabled) {
             return CallNextHookEx(g_state.mouse_hook.load(), nCode, wParam, lParam);
         }
         PMSLLHOOKSTRUCT pMouse = reinterpret_cast<PMSLLHOOKSTRUCT>(lParam);
@@ -85,11 +77,11 @@ LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
         }
 
         // Ignore or treat cautiously any injected events from other processes or lower IL
-        if (g_ignore_injected && pMouse && (pMouse->flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED))) {
+        if (cfg->ignore_injected && pMouse && (pMouse->flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED))) {
             return CallNextHookEx(g_state.mouse_hook.load(), nCode, wParam, lParam);
         }
 
-        if (g_disable_right_click.load()) {
+        if (cfg->disable_right_click) {
             if (wParam == WM_RBUTTONDOWN || wParam == WM_RBUTTONUP) {
                 INPUT in{};
                 in.type = INPUT_MOUSE;
@@ -102,15 +94,15 @@ LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
 
         // Returns true when all configured modifiers are held down. If no combo
         // is configured, falls back to the legacy single modifier.
-        auto all_mods_down = []() -> bool {
-            if (!g_modifier_combo.empty()) {
-                for (auto vk : g_modifier_combo) {
+        auto all_mods_down = [&]() -> bool {
+            if (!cfg->modifier_combo_vks.empty()) {
+                for (auto vk : cfg->modifier_combo_vks) {
                     if (!(GetAsyncKeyState(static_cast<int>(vk)) & 0x8000))
                         return false;
                 }
                 return true;
             }
-            unsigned int mvk = g_state.modifier_vk.load();
+            unsigned int mvk = cfg->modifier_vk;
             return mvk ? (GetAsyncKeyState(static_cast<int>(mvk)) & 0x8000) != 0 : true;
         };
 
@@ -156,6 +148,7 @@ LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
         if (is_down(wParam, pMouse)) {
             if (all_mods_down()) {
                 // Begin tracking: suppress original left-down for potential translation
+                g_gesture_config = cfg;
                 g_tracking = true;
                 g_startPt = pMouse->pt;
                 g_downTick = GetTickCount();
@@ -164,7 +157,7 @@ LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
         } else if (wParam == WM_MOUSEMOVE) {
             if (g_tracking) {
                 // If moved beyond radius, treat as drag: synthesize left-down and stop tracking
-                if (distance_sq(pMouse->pt, g_startPt) > g_moveRadius * g_moveRadius) {
+                if (!arc::click::nearby(pMouse->pt.x, pMouse->pt.y, g_startPt.x, g_startPt.y, cfg->move_radius_px)) {
                     INPUT in{};
                     in.type = INPUT_MOUSE;
                     // Inject source button down depending on trigger
@@ -183,19 +176,31 @@ LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
             }
         } else if (is_up(wParam, pMouse)) {
             if (g_tracking) {
-                DWORD dt = GetTickCount() - g_downTick;
-                int d2 = distance_sq(pMouse->pt, g_startPt);
-                if (dt <= g_clickTimeMs && d2 <= g_moveRadius * g_moveRadius) {
-                    // Quick click within radius: translate to right-click
-                    INPUT input[2] = {};
-                    input[0].type = INPUT_MOUSE;
-                    input[0].mi.dwFlags = MOUSEEVENTF_RIGHTDOWN;
-                    input[0].mi.dwExtraInfo = kArcInjectedTag;
-                    input[1].type = INPUT_MOUSE;
-                    input[1].mi.dwFlags = MOUSEEVENTF_RIGHTUP;
-                    input[1].mi.dwExtraInfo = kArcInjectedTag;
-                    SendInput(2, input, sizeof(INPUT));
+                const bool near = arc::click::nearby(pMouse->pt.x, pMouse->pt.y, g_startPt.x, g_startPt.y, cfg->move_radius_px);
+                const bool context = arc::click::translate(GetTickCount(), g_downTick, cfg->click_time_ms, near);
+                DWORD down = MOUSEEVENTF_RIGHTDOWN, up = MOUSEEVENTF_RIGHTUP;
+                DWORD data = 0;
+                if (!context) {
+                    // The source down was suppressed. Restore both edges for a hold
+                    // (or a final displacement without an intervening MOVE).
+                    if (g_trigger == Settings::Trigger::Left) {
+                        down = MOUSEEVENTF_LEFTDOWN; up = MOUSEEVENTF_LEFTUP;
+                    } else if (g_trigger == Settings::Trigger::Middle) {
+                        down = MOUSEEVENTF_MIDDLEDOWN; up = MOUSEEVENTF_MIDDLEUP;
+                    } else {
+                        down = MOUSEEVENTF_XDOWN; up = MOUSEEVENTF_XUP;
+                        data = g_trigger == Settings::Trigger::X1 ? XBUTTON1 : XBUTTON2;
+                    }
                 }
+                INPUT inputs[2] = {};
+                for (auto &input : inputs) {
+                    input.type = INPUT_MOUSE;
+                    input.mi.mouseData = data;
+                    input.mi.dwExtraInfo = kArcInjectedTag;
+                }
+                inputs[0].mi.dwFlags = down;
+                inputs[1].mi.dwFlags = up;
+                SendInput(2, inputs, sizeof(INPUT));
                 // Swallow the left-up corresponding to our swallowed left-down
                 g_tracking = false;
                 return 1;
@@ -231,14 +236,7 @@ void remove() {
  * Applies runtime configuration to the hook state.
  */
 void apply_hook_config(const arc::config::Config &cfg) {
-    g_state.modifier_vk.store(cfg.modifier_vk);
-    g_modifier_combo = cfg.modifier_combo_vks;
-    g_enabled.store(cfg.enabled);
-    g_ignore_injected = cfg.ignore_injected;
-    g_disable_right_click.store(cfg.disable_right_click);
-    g_clickTimeMs = cfg.click_time_ms;
-    g_moveRadius = cfg.move_radius_px;
-    g_trigger = cfg.trigger;
+    std::atomic_store(&g_config, std::make_shared<const Settings>(cfg));
 }
 
 /**
@@ -256,14 +254,15 @@ bool start() {
     g_hookThread = std::thread([p = std::move(ready)]() mutable {
         g_hookThreadId = GetCurrentThreadId();
         bool ok = install();
+        MSG msg{};
+        PeekMessage(&msg, nullptr, 0, 0, PM_NOREMOVE);  // Ensure stop() has a queue to signal.
         p.set_value(ok);
         if (!ok) {
             arc::log::error("Hook worker: failed to install mouse hook");
             g_hookRunning.store(false);
             return;
         }
-        MSG msg;
-        while (GetMessage(&msg, nullptr, 0, 0)) {
+        while (GetMessage(&msg, nullptr, 0, 0) > 0) {
             TranslateMessage(&msg);
             DispatchMessage(&msg);
         }
