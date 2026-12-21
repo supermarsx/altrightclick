@@ -1,4 +1,5 @@
 name: Native Verification
+run-name: Native Windows tests and fresh source coverage
 
 on:
   push:
