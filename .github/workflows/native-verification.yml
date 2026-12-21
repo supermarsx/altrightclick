@@ -1,5 +1,5 @@
 name: Native Verification
-run-name: Verify the native Windows icon and source coverage
+run-name: Verify safe controller and input fixtures on native Windows
 
 on:
   push:
