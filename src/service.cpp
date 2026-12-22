@@ -16,6 +16,7 @@
 #include "arc/service.h"
 
 #include <windows.h>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -28,80 +29,31 @@ namespace {
 
 SERVICE_STATUS_HANDLE g_SvcStatusHandle = nullptr;
 SERVICE_STATUS g_SvcStatus{};
+std::mutex g_stop_mutex;
+HANDLE g_stop_event = nullptr;
 
-/**
- * @brief Update the service status reported to the SCM.
- *
- * This helper sets the global SERVICE_STATUS structure fields and reports the
- * status to the Service Control Manager via SetServiceStatus. The helper also
- * adjusts the dwControlsAccepted mask based on whether the service is in a
- * pending start state.
- *
- * @param dwCurrentState Current service state (e.g. SERVICE_RUNNING).
- * @param dwWin32ExitCode The Win32 exit code to report on failure; NO_ERROR
- *                        when there is no error.
- * @param dwWaitHint Estimated time, in milliseconds, for a pending operation
- *                   to complete. Used when reporting start/stop pending states.
- */
-void ReportSvcStatus(DWORD dwCurrentState, DWORD dwWin32ExitCode, DWORD dwWaitHint) {
-    g_SvcStatus.dwCurrentState = dwCurrentState;
-    g_SvcStatus.dwWin32ExitCode = dwWin32ExitCode;
-    g_SvcStatus.dwWaitHint = dwWaitHint;
-
-    if (dwCurrentState == SERVICE_START_PENDING) {
-        g_SvcStatus.dwControlsAccepted = 0;
-    } else {
-        g_SvcStatus.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN;
-    }
-
+// Only the service thread reports state. The control handler only signals it.
+void ReportSvcStatus(DWORD state, DWORD error, DWORD wait_hint, DWORD service_error = 0) {
+    g_SvcStatus.dwCurrentState = state;
+    g_SvcStatus.dwWin32ExitCode = error;
+    g_SvcStatus.dwServiceSpecificExitCode = service_error;
+    g_SvcStatus.dwWaitHint = wait_hint;
+    g_SvcStatus.dwCheckPoint = (state == SERVICE_START_PENDING || state == SERVICE_STOP_PENDING) ? 1 : 0;
+    g_SvcStatus.dwControlsAccepted = state == SERVICE_RUNNING ? SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN : 0;
     SetServiceStatus(g_SvcStatusHandle, &g_SvcStatus);
 }
 
-/**
- * @brief Service control handler called by the SCM when control codes arrive.
- *
- * This function handles stop and shutdown control codes by posting a WM_QUIT
- * to the service's message loop and updating the service status appropriately.
- * Additional control codes are ignored.
- *
- * @param dwCtrl Control code received from SCM (SERVICE_CONTROL_STOP,
- *               SERVICE_CONTROL_SHUTDOWN, etc.).
- */
-void WINAPI SvcCtrlHandler(DWORD dwCtrl) {
-    switch (dwCtrl) {
-    case SERVICE_CONTROL_STOP:
-    case SERVICE_CONTROL_SHUTDOWN:
-        ReportSvcStatus(SERVICE_STOP_PENDING, NO_ERROR, 0);
-        PostQuitMessage(0);
-        ReportSvcStatus(SERVICE_STOPPED, NO_ERROR, 0);
-        break;
-    default:
-        break;
-    }
+void WINAPI SvcCtrlHandler(DWORD control) {
+    if (control != SERVICE_CONTROL_STOP && control != SERVICE_CONTROL_SHUTDOWN)
+        return;
+
+    const std::lock_guard<std::mutex> lock(g_stop_mutex);
+    if (g_stop_event)
+        SetEvent(g_stop_event);
 }
 
-/**
- * @brief Entry point invoked by the SCM for this service.
- *
- * This is the function registered in the SERVICE_TABLE_ENTRY passed to
- * StartServiceCtrlDispatcher. Typical flow:
- *  - Register a control handler with RegisterServiceCtrlHandlerW.
- *  - Report start-pending status and install a per-machine singleton to prevent
- *    multiple service instances.
- *  - Start the runtime hook worker via arc::hook::start().
- *  - Report running status and enter a message loop until WM_QUIT is posted.
- *  - Stop the hook worker and report stopped status prior to exit.
- *
- * @note This function executes on a thread created by the SCM and must return
- *       only after the service has stopped.
- *
- * @param dwNumServicesArgc Number of arguments (unused).
- * @param lpServiceArgVectors Array of argument strings (unused).
- */
 void WINAPI SvcMain(DWORD, LPTSTR *) {
     g_SvcStatus.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
-    g_SvcStatus.dwServiceSpecificExitCode = 0;
-
     g_SvcStatusHandle = RegisterServiceCtrlHandlerW(L"AltRightClickService", SvcCtrlHandler);
     if (!g_SvcStatusHandle) {
         arc::log::error("RegisterServiceCtrlHandlerW failed: " + arc::log::last_error_message(GetLastError()));
@@ -110,34 +62,48 @@ void WINAPI SvcMain(DWORD, LPTSTR *) {
 
     ReportSvcStatus(SERVICE_START_PENDING, NO_ERROR, 3000);
 
-    // Prevent multiple service instances (distinct from interactive singleton)
-    {
-        arc::singleton::SingletonGuard guard(arc::singleton::service_name());
-        if (!guard.acquired()) {
-            arc::log::warn("Service instance already running (singleton acquired by another process)");
-            ReportSvcStatus(SERVICE_STOPPED, NO_ERROR, 0);
-            return;
-        }
+    // Keep ownership until the worker has stopped and the service is exiting.
+    arc::singleton::SingletonGuard guard(arc::singleton::service_name());
+    if (!guard.acquired()) {
+        arc::log::warn("Service instance already running (singleton acquired by another process)");
+        ReportSvcStatus(SERVICE_STOPPED, NO_ERROR, 0);
+        return;
     }
 
-    // Start hook worker on its own thread (installs its own hook + private message loop)
+    // An unnamed event cannot be opened independently by another process.
+    const HANDLE stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!stop_event) {
+        const DWORD error = GetLastError();
+        arc::log::error("Service stop event creation failed: " + arc::log::last_error_message(error));
+        ReportSvcStatus(SERVICE_STOPPED, error, 0);
+        return;
+    }
+
+    {
+        const std::lock_guard<std::mutex> lock(g_stop_mutex);
+        g_stop_event = stop_event;
+    }
+    const auto close_stop_event = [stop_event] {
+        const std::lock_guard<std::mutex> lock(g_stop_mutex);
+        g_stop_event = nullptr;
+        CloseHandle(stop_event);
+    };
+
     if (!arc::hook::start()) {
+        close_stop_event();
         arc::log::error("Service: failed to start hook worker");
-        ReportSvcStatus(SERVICE_STOPPED, ERROR_SERVICE_SPECIFIC_ERROR, 2);
+        ReportSvcStatus(SERVICE_STOPPED, ERROR_SERVICE_SPECIFIC_ERROR, 0, 2);
         return;
     }
 
     ReportSvcStatus(SERVICE_RUNNING, NO_ERROR, 0);
 
-    // Message loop for service control (WM_QUIT posted on stop)
-    MSG msg;
-    while (GetMessage(&msg, nullptr, 0, 0)) {
-        TranslateMessage(&msg);
-        DispatchMessage(&msg);
-    }
-
+    const DWORD wait_result = WaitForSingleObject(stop_event, INFINITE);
+    const DWORD exit_code = wait_result == WAIT_OBJECT_0 ? NO_ERROR : GetLastError();
+    ReportSvcStatus(SERVICE_STOP_PENDING, NO_ERROR, 3000);
     arc::hook::stop();
-    ReportSvcStatus(SERVICE_STOPPED, NO_ERROR, 0);
+    close_stop_event();
+    ReportSvcStatus(SERVICE_STOPPED, exit_code, 0);
 }
 
 /**

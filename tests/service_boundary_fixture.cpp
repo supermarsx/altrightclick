@@ -29,6 +29,22 @@ int calls = 0;
 std::vector<UINT_PTR> closed;
 bool dispatched = false;
 int registration_attempts = 0;
+enum class Lifecycle { Denied, Duplicate, EventFailure, WorkerFailure, Stop, Shutdown, WaitFailure };
+Lifecycle lifecycle = Lifecycle::Denied;
+LPHANDLER_FUNCTION control_handler = nullptr;
+std::vector<DWORD> states;
+bool singleton_held = false;
+bool event_open = false;
+bool event_signaled = false;
+bool worker_running = false;
+const auto stop_event = reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(44));
+
+void reset_lifecycle(Lifecycle next) {
+    lifecycle = next;
+    control_handler = nullptr;
+    states.clear();
+    singleton_held = event_open = event_signaled = worker_running = false;
+}
 
 void require(bool ok) {
     if (!ok)
@@ -124,24 +140,95 @@ BOOL WINAPI dispatch(const SERVICE_TABLE_ENTRYW *entries) {
 SERVICE_STATUS_HANDLE WINAPI register_handler(LPCWSTR service, LPHANDLER_FUNCTION handler) {
     require(std::wstring(service) == L"AltRightClickService" && handler);
     ++registration_attempts;
-    return nullptr;  // Fail closed; do not start a service worker or message loop.
+    control_handler = handler;
+    return lifecycle == Lifecycle::Denied ? nullptr :
+           reinterpret_cast<SERVICE_STATUS_HANDLE>(static_cast<UINT_PTR>(55));
 }
-BOOL WINAPI set_status(SERVICE_STATUS_HANDLE, LPSERVICE_STATUS) { std::abort(); }
-void WINAPI quit(int) { std::abort(); }
-int WINAPI get_message(LPMSG, HWND, UINT, UINT) { std::abort(); }
-BOOL WINAPI translate(const MSG *) { std::abort(); }
-LRESULT WINAPI dispatch_message(const MSG *) { std::abort(); }
+
+BOOL WINAPI set_status(SERVICE_STATUS_HANDLE status_handle, LPSERVICE_STATUS status) {
+    require(status_handle == reinterpret_cast<SERVICE_STATUS_HANDLE>(static_cast<UINT_PTR>(55)));
+    const DWORD state = status->dwCurrentState;
+    const DWORD accepted = state == SERVICE_RUNNING ? SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN : 0;
+    require(status->dwControlsAccepted == accepted);
+    require(status->dwServiceType == SERVICE_WIN32_OWN_PROCESS);
+    if (state == SERVICE_START_PENDING || state == SERVICE_STOP_PENDING)
+        require(status->dwCheckPoint == 1 && status->dwWaitHint > 0);
+    else
+        require(status->dwCheckPoint == 0 && status->dwWaitHint == 0);
+    if (state == SERVICE_RUNNING || state == SERVICE_STOP_PENDING)
+        require(singleton_held && event_open && worker_running);
+    if (state == SERVICE_STOPPED) {
+        require(singleton_held && !event_open && !worker_running);
+        const DWORD expected = lifecycle == Lifecycle::EventFailure ? ERROR_NOT_ENOUGH_MEMORY :
+                               lifecycle == Lifecycle::WorkerFailure ? ERROR_SERVICE_SPECIFIC_ERROR :
+                               lifecycle == Lifecycle::WaitFailure ? ERROR_INVALID_HANDLE : NO_ERROR;
+        require(status->dwWin32ExitCode == expected);
+        require(status->dwServiceSpecificExitCode == (lifecycle == Lifecycle::WorkerFailure ? 2u : 0u));
+    }
+    states.push_back(state);
+    return TRUE;
+}
+
+HANDLE WINAPI create_event(LPSECURITY_ATTRIBUTES attrs, BOOL manual, BOOL signaled, LPCWSTR event_name) {
+    require(!attrs && manual && !signaled && !event_name && singleton_held);
+    if (lifecycle == Lifecycle::EventFailure) {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return nullptr;
+    }
+    event_open = true;
+    return stop_event;
+}
+
+BOOL WINAPI signal_event(HANDLE event) {
+    require(event == stop_event && event_open && worker_running);
+    event_signaled = true;
+    return TRUE;
+}
+
+BOOL WINAPI close_event(HANDLE event) {
+    require(event == stop_event && event_open && !worker_running);
+    event_open = false;
+    return TRUE;
+}
+
+DWORD WINAPI wait_event(HANDLE event, DWORD timeout) {
+    require(event == stop_event && timeout == INFINITE && event_open && worker_running && control_handler);
+    if (lifecycle == Lifecycle::WaitFailure) {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return WAIT_FAILED;
+    }
+    control_handler(SERVICE_CONTROL_INTERROGATE);
+    require(!event_signaled);
+    control_handler(lifecycle == Lifecycle::Stop ? SERVICE_CONTROL_STOP : SERVICE_CONTROL_SHUTDOWN);
+    require(event_signaled && worker_running && states.back() == SERVICE_RUNNING);
+    return WAIT_OBJECT_0;
+}
 }  // namespace fixture
 
 namespace arc::hook {
-bool start() { std::abort(); }
-void stop() { std::abort(); }
+bool start() {
+    fixture::require(fixture::singleton_held && fixture::event_open);
+    fixture::worker_running = fixture::lifecycle != fixture::Lifecycle::WorkerFailure;
+    return fixture::worker_running;
+}
+void stop() {
+    fixture::require(fixture::worker_running && fixture::singleton_held && fixture::event_open);
+    fixture::require(fixture::states.back() == SERVICE_STOP_PENDING);
+    fixture::worker_running = false;
+}
 }  // namespace arc::hook
 
 namespace arc::singleton {
-SingletonGuard::SingletonGuard(const std::wstring &) { std::abort(); }
-SingletonGuard::~SingletonGuard() = default;
-std::wstring service_name() { std::abort(); }
+SingletonGuard::SingletonGuard(const std::wstring &name) {
+    fixture::require(name == L"Fixture Singleton");
+    fixture::singleton_held = true;
+    acquired_ = fixture::lifecycle != fixture::Lifecycle::Duplicate;
+}
+SingletonGuard::~SingletonGuard() {
+    fixture::require(!fixture::worker_running && !fixture::event_open);
+    fixture::singleton_held = false;
+}
+std::wstring service_name() { return L"Fixture Singleton"; }
 }  // namespace arc::singleton
 
 #define OpenSCManagerW fixture::manager
@@ -155,12 +242,10 @@ std::wstring service_name() { std::abort(); }
 #define StartServiceCtrlDispatcherW fixture::dispatch
 #define RegisterServiceCtrlHandlerW fixture::register_handler
 #define SetServiceStatus fixture::set_status
-#define PostQuitMessage fixture::quit
-#undef GetMessage
-#define GetMessage fixture::get_message
-#define TranslateMessage fixture::translate
-#undef DispatchMessage
-#define DispatchMessage fixture::dispatch_message
+#define CreateEventW fixture::create_event
+#define SetEvent fixture::signal_event
+#define CloseHandle fixture::close_event
+#define WaitForSingleObject fixture::wait_event
 #include "../src/service.cpp"  // NOLINT(build/include)
 
 int main() {
@@ -225,5 +310,18 @@ int main() {
     require(arc::service::run(name) == 0 && fixture::registration_attempts == 0);
     SvcMain(0, nullptr);  // A denied control-handler registration must not reach hook startup.
     require(fixture::registration_attempts == 1);
+    using fixture::Lifecycle;
+    for (const auto scenario : {Lifecycle::Duplicate, Lifecycle::EventFailure, Lifecycle::WorkerFailure,
+                                Lifecycle::Stop, Lifecycle::Shutdown, Lifecycle::WaitFailure}) {
+        fixture::reset_lifecycle(scenario);
+        SvcMain(0, nullptr);
+        auto expected = std::vector<DWORD>{SERVICE_START_PENDING};
+        if (scenario == Lifecycle::Stop || scenario == Lifecycle::Shutdown || scenario == Lifecycle::WaitFailure)
+            expected.insert(expected.end(), {SERVICE_RUNNING, SERVICE_STOP_PENDING});
+        expected.push_back(SERVICE_STOPPED);
+        require(fixture::states == expected);
+        require(!fixture::singleton_held && !fixture::worker_running && !fixture::event_open);
+        fixture::control_handler(SERVICE_CONTROL_STOP);  // A late control must not touch the closed handle.
+    }
     return 0;
 }
