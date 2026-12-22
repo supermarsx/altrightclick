@@ -137,6 +137,17 @@ if (BUILD_TESTING)
   target_link_libraries(app_loop_fixture PRIVATE user32)
   add_test(NAME app_loop_fixture COMMAND "${Python3_EXECUTABLE}" "${ARC_TEST_RUNNER}" "$<TARGET_FILE:app_loop_fixture>")
 
+  # Exercise worker shutdown without registering a system hook or reading input.
+  add_executable(hook_shutdown_fixture tests/hook_shutdown_fixture.cpp src/log.cpp)
+  target_include_directories(hook_shutdown_fixture PRIVATE include src)
+  if (MSVC)
+    target_compile_definitions(hook_shutdown_fixture PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+  endif()
+  target_link_libraries(hook_shutdown_fixture PRIVATE user32)
+  add_test(NAME hook_shutdown_fixture COMMAND "${Python3_EXECUTABLE}" "${ARC_TEST_RUNNER}"
+           "$<TARGET_FILE:hook_shutdown_fixture>")
+  set_tests_properties(hook_shutdown_fixture PROPERTIES TIMEOUT 20)
+
   # Validate the task query's trust boundary without contacting Task Scheduler.
   add_executable(task_query_fixture tests/task_query_fixture.cpp src/log.cpp)
   target_include_directories(task_query_fixture PRIVATE include)

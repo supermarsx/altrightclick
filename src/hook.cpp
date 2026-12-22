@@ -19,6 +19,7 @@
 #include <vector>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <utility>
 
 #include "arc/click.h"
@@ -36,6 +37,7 @@ const ULONG_PTR kArcInjectedTag = 0xA17C1C00;    ///< Tag for events we inject v
 
 std::atomic<bool> g_hookRunning{false};          ///< Worker thread running flag.
 DWORD g_hookThreadId = 0;                        ///< Hook worker thread id for PostThreadMessage.
+std::mutex g_hookLifecycle;                     ///< Serializes worker start and stop.
 std::thread g_hookThread;                        ///< Hook worker thread handle.
 
 using Settings = arc::config::Config;
@@ -248,8 +250,13 @@ void apply_hook_config(const arc::config::Config &cfg) {
  * @return true if the hook was installed successfully.
  */
 bool start() {
+    const std::lock_guard<std::mutex> lock(g_hookLifecycle);
     if (g_hookRunning.load())
         return true;
+    // A worker can leave its message loop before stop() is called.
+    if (g_hookThread.joinable())
+        g_hookThread.join();
+    g_hookThreadId = 0;
     g_hookRunning.store(true);
     std::promise<bool> ready;
     auto fut = ready.get_future();
@@ -272,9 +279,9 @@ bool start() {
         g_hookRunning.store(false);
     });
     bool ok = fut.get();
-    if (!ok) {
-        if (g_hookThread.joinable())
-            g_hookThread.join();
+    if (!ok && g_hookThread.joinable()) {
+        g_hookThread.join();
+        g_hookThreadId = 0;
     }
     return ok;
 }
@@ -283,14 +290,14 @@ bool start() {
  * Requests the hook worker to quit and waits for it to join.
  */
 void stop() {
-    if (g_hookRunning.load()) {
-        if (g_hookThreadId)
-            PostThreadMessage(g_hookThreadId, WM_QUIT, 0, 0);
-        if (g_hookThread.joinable())
-            g_hookThread.join();
-        g_hookThreadId = 0;
-        g_hookRunning.store(false);
-    }
+    const std::lock_guard<std::mutex> lock(g_hookLifecycle);
+    if (g_hookRunning.load() && g_hookThreadId)
+        PostThreadMessage(g_hookThreadId, WM_QUIT, 0, 0);
+    // Finished std::threads are still joinable and must be drained before reuse.
+    if (g_hookThread.joinable())
+        g_hookThread.join();
+    g_hookThreadId = 0;
+    g_hookRunning.store(false);
 }
 
 }  // namespace arc::hook

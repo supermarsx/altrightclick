@@ -15,7 +15,12 @@
 #include "arc/task.h"
 #include "arc/tray.h"
 
+namespace fixture {
+extern PHANDLER_ROUTINE console_callback;
+}  // namespace fixture
+
 namespace {
+int config_applied = 0;
 bool applied = false;
 bool hook_running = false;
 bool tray_running = false;
@@ -41,6 +46,12 @@ namespace arc::hook {
 void apply_hook_config(const config::Config &cfg) {
     if (cfg.persistence_enabled)
         std::abort();
+    if (scenario() == L"watch-reload") {
+        ++config_applied;
+        if (cfg.log_level != "debug" || cfg.log_file.find("watch-overridden.log") == std::string::npos ||
+            (config_applied == 1 ? !cfg.enabled : (cfg.enabled || !cfg.log_thread_id)))
+            std::abort();
+    }
     applied = true;
 }
 
@@ -50,7 +61,7 @@ bool start() {
     if (scenario() == L"hook-failure")
         return false;
     if (scenario() != L"graceful-exit" && scenario() != L"console-exit" && scenario() != L"combo-exit" &&
-        scenario() != L"single-exit")
+        scenario() != L"single-exit" && scenario() != L"watch-reload")
         std::abort();
     hook_running = true;
     return true;
@@ -82,7 +93,12 @@ void stop() {
     tray_stopped = true;
 }
 
-void notify(const std::wstring &, const std::wstring &) { std::abort(); }
+void notify(const std::wstring &title, const std::wstring &message) {
+    if (scenario() != L"watch-reload" || config_applied != 2 || !tray_running ||
+        title != L"altrightclick" || message != L"Configuration reloaded" || !fixture::console_callback ||
+        !fixture::console_callback(CTRL_BREAK_EVENT))
+        std::abort();
+}
 }  // namespace arc::tray
 
 namespace arc::persistence {
@@ -100,7 +116,7 @@ bool is_monitor_running() { return scenario() == L"occupied"; }
 
 void write_intent_marker() {
     // Check cleanup order without touching a filesystem marker.
-    if (!hook_stopped || !tray_stopped)
+    if (!hook_stopped || !tray_stopped || (scenario() == L"watch-reload" && config_applied != 2))
         std::abort();
 }
 

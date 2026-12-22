@@ -2,7 +2,8 @@
 #include <windows.h>
 
 #include <cstdlib>
-#include <cwchar>
+#include <filesystem>
+#include <fstream>
 #include <string>
 
 namespace fixture {
@@ -79,6 +80,36 @@ DWORD WINAPI file_attributes(LPCWSTR path) {
     return mode() == "admin-directory" ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
 }
 
+PHANDLER_ROUTINE console_callback = nullptr;
+int watch_reads = 0;
+
+BOOL WINAPI watch_mtime(LPCWSTR path, GET_FILEEX_INFO_LEVELS level, LPVOID data) {
+    if (mode() != "watch-reload" || level != GetFileExInfoStandard || !data ||
+        std::filesystem::path(path).filename() != L"watch.ini")
+        std::abort();
+    ++watch_reads;
+    if (watch_reads == 1)
+        return FALSE;  // First stat is transiently unavailable.
+    if (watch_reads == 2) {
+        std::ofstream cfg{std::filesystem::path(path), std::ios::trunc};
+        cfg << "show_tray=true\nwatch_config=true\nexit_key=DISABLED\nenabled=false\n"
+               "log_file=must-not-exist.log\nlog_level=error\nlog_thread_id=true\n";
+        if (!cfg)
+            std::abort();
+        // Change just the low word; the real watcher combines both words.
+    }
+    auto *attributes = static_cast<WIN32_FILE_ATTRIBUTE_DATA *>(data);
+    attributes->ftLastWriteTime.dwHighDateTime = 1;
+    attributes->ftLastWriteTime.dwLowDateTime = 17;
+    return TRUE;
+}
+
+void WINAPI pause(DWORD millis) {
+    if (mode() != "watch-reload" || (millis != 500 && millis != 50))
+        std::abort();
+    ::Sleep(1);
+}
+
 BOOL WINAPI console_handler(PHANDLER_ROUTINE callback, BOOL add) {
     if (!callback || !add)
         std::abort();
@@ -86,6 +117,8 @@ BOOL WINAPI console_handler(PHANDLER_ROUTINE callback, BOOL add) {
         if (callback(0xffffffff) || !callback(CTRL_C_EVENT))
             std::abort();
     }
+    if (mode() == "watch-reload")
+        console_callback = callback;  // Written before any fixture thread starts.
     return TRUE;
 }
 
@@ -108,4 +141,6 @@ SHORT WINAPI key_state(int key) {
 #define GetFileAttributesW fixture::file_attributes
 #define SetConsoleCtrlHandler fixture::console_handler
 #define GetAsyncKeyState fixture::key_state
+#define GetFileAttributesExW fixture::watch_mtime
+#define Sleep fixture::pause
 #include "../src/main.cpp"  // NOLINT(build/include)

@@ -97,3 +97,11 @@ with tempfile.TemporaryDirectory(prefix="arc-controller-") as directory:
                             ("single-exit", "ESC")):
         cfg.write_text(f"persistence=false\nexit_key={exit_key}\n", encoding="ascii")
         run(*opts, state=state)
+
+    watched = root / "watch.ini"
+    watched.write_text("show_tray=true\nwatch_config=true\nexit_key=DISABLED\npersistence=false\n", encoding="ascii")
+    log = root / "watch-overridden.log"
+    run("--config", str(watched), "--log-level", "debug", "--log-file", str(log), state="watch-reload")
+    assert "Configuration reloaded" in log.read_text(encoding="utf-8")
+    assert "enabled=false" in watched.read_text(encoding="ascii")
+    assert not (root / "must-not-exist.log").exists()
