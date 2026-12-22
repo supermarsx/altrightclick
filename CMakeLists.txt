@@ -102,7 +102,7 @@ if (BUILD_TESTING)
   set(ARC_TEST_RUNNER "${CMAKE_CURRENT_SOURCE_DIR}/tests/isolated.py")
   add_test(NAME cli_safe COMMAND "${Python3_EXECUTABLE}" "${ARC_TEST_RUNNER}" "$<TARGET_FILE:altrightclick>" --check-cli)
   # Native CLI/controller code, with OS-mutating subsystems replaced at link time.
-  add_executable(controller_fixture src/main.cpp src/config.cpp src/log.cpp tests/controller_substitutes.cpp)
+  add_executable(controller_fixture tests/controller_entry.cpp src/config.cpp src/log.cpp tests/controller_substitutes.cpp)
   target_include_directories(controller_fixture PRIVATE include src ${VERSION_HEADER_DIR})
   if (MSVC)
     target_compile_definitions(controller_fixture PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -127,6 +127,15 @@ if (BUILD_TESTING)
   endif()
   target_link_libraries(hook_fixture PRIVATE user32)
   add_test(NAME hook_fixture COMMAND hook_fixture)
+
+  # Exercise the production app loop using synthetic messages and keys.
+  add_executable(app_loop_fixture tests/app_loop_fixture.cpp)
+  target_include_directories(app_loop_fixture PRIVATE include)
+  if (MSVC)
+    target_compile_definitions(app_loop_fixture PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+  endif()
+  target_link_libraries(app_loop_fixture PRIVATE user32)
+  add_test(NAME app_loop_fixture COMMAND "${Python3_EXECUTABLE}" "${ARC_TEST_RUNNER}" "$<TARGET_FILE:app_loop_fixture>")
 
   # Validate the task query's trust boundary without contacting Task Scheduler.
   add_executable(task_query_fixture tests/task_query_fixture.cpp src/log.cpp)

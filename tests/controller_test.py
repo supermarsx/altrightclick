@@ -68,3 +68,32 @@ with tempfile.TemporaryDirectory(prefix="arc-controller-") as directory:
     assert "Failed to start hook worker" in output + stderr
     assert "Failed to start hook worker" in log.read_text(encoding="utf-8")
     run(*opts, state="graceful-exit")
+
+    # No subprocess below links SCM, Task Scheduler, monitor, or hook implementations.
+    for state in ("idle", "token-fails", "fallback-user", "fallback-sid-fails"):
+        _, err = run("--install", state=state, code=1)
+        assert "Administrator privileges" in err
+    for state in ("admin-missing", "admin-directory"):
+        out, err = run("--install", state=state, code=1)
+        assert "executable path does not exist" in out + err
+    assert run("--start", state="fallback-admin")[0].splitlines() == ["OK"]
+    assert run("--install", "--uninstall", "--start", "--stop", "--service-status",
+               "--config", "case.ini", state="admin-all")[0].splitlines() == ["RUNNING", "OK"]
+    assert run("--install", "--stop",
+               "--config", "case.ini", state="admin-fail", code=1)[0].splitlines() == ["FAILED"]
+    assert run("--service-status", state="admin-stopped", code=1)[0].splitlines() == ["STOPPED", "FAILED"]
+    assert run("--install", "--config", "tab\tpath.ini",
+               state="admin-skip-config")[0].splitlines() == ["OK"]
+    run("--service", state="service-entry", code=7)
+    run("--monitor", "--parent", "21", "--config", "case.ini", state="monitor-valid")
+    run("--monitor", "--parent", "not-a-number", "--config", "case.ini", state="monitor-invalid", code=7)
+    assert run("--task-install", "--task-uninstall", "--task-update", "--task-status",
+               "--config", "case.ini", state="task-all")[0].splitlines() == ["PRESENT", "OK"]
+    assert run("--task-install", "--task-update", "--config", "case.ini",
+               state="task-fail", code=1)[0].splitlines() == ["FAILED"]
+
+    # Real controller output/cleanup; console signals and key state are synthetic.
+    for state, exit_key in (("console-exit", "disabled"), ("combo-exit", "CTRL+SHIFT"),
+                            ("single-exit", "ESC")):
+        cfg.write_text(f"persistence=false\nexit_key={exit_key}\n", encoding="ascii")
+        run(*opts, state=state)
