@@ -1,5 +1,5 @@
 name: Native Verification
-run-name: Verify worker shutdown and local config reload without OS input
+run-name: Verify shutdown fixtures with isolated Windows API substitutions
 
 on:
   push:
