@@ -1,5 +1,5 @@
 name: Native Verification
-run-name: Verify mocked controller dispatch and app message-loop state
+run-name: Verify worker shutdown and local config reload without OS input
 
 on:
   push:
