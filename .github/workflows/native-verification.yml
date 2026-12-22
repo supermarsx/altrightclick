@@ -1,5 +1,5 @@
 name: Native Verification
-run-name: Verify service shutdown ordering with synthetic SCM controls
+run-name: Verify mocked controller dispatch and app message-loop state
 
 on:
   push:
