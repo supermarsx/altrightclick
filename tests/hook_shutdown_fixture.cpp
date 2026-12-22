@@ -5,8 +5,17 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
+#include <future>
+#include <memory>
 #include <mutex>
 #include <thread>
+#include <utility>
+#include <vector>
+
+#include "arc/click.h"
+#include "arc/config.h"
+#include "arc/hook.h"
+#include "arc/log.h"
 
 namespace fixture {
 enum class Mode { InstallFailure, Stop, LoopError };
@@ -86,6 +95,7 @@ UINT WINAPI send(UINT, LPINPUT, int) { std::abort(); }
 LRESULT WINAPI next(HHOOK, int, WPARAM, LPARAM) { std::abort(); }
 }  // namespace fixture
 
+// Expand standard and project headers before redefining any Windows API token.
 #undef SetWindowsHookEx
 #define SetWindowsHookEx fixture::install
 #define UnhookWindowsHookEx fixture::remove
