@@ -1,5 +1,5 @@
 name: Native Verification
-run-name: Verify safe Windows service, persistence and tray fixtures
+run-name: Verify service shutdown ordering with synthetic SCM controls
 
 on:
   push:
